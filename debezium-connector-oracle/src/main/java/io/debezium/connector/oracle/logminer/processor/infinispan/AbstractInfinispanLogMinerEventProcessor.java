@@ -79,8 +79,10 @@ public abstract class AbstractInfinispanLogMinerEventProcessor extends AbstractL
     }
 
     @Override
-    protected boolean isRecentlyProcessed(String transactionId) {
-        return getProcessedTransactionsCache().containsKey(transactionId);
+    protected boolean isRecentlyProcessed(String transactionId, Scn scn) {
+        // Oracle can reuse a transaction id (e.g. CDB$ROOT and a PDB have separate undo), so only events at or before its commit were processed.
+        final String processedScn = getProcessedTransactionsCache().get(transactionId);
+        return processedScn != null && scn.compareTo(Scn.valueOf(processedScn)) <= 0;
     }
 
     @Override
@@ -134,7 +136,7 @@ public abstract class AbstractInfinispanLogMinerEventProcessor extends AbstractL
     @Override
     protected void processRow(OraclePartition partition, LogMinerEventRow row) throws SQLException, InterruptedException {
         final String transactionId = row.getTransactionId();
-        if (isRecentlyProcessed(transactionId)) {
+        if (isRecentlyProcessed(transactionId, row.getScn())) {
             LOGGER.trace("Transaction {} has been seen by connector, skipped.", transactionId);
             return;
         }
@@ -233,7 +235,7 @@ public abstract class AbstractInfinispanLogMinerEventProcessor extends AbstractL
 
     @Override
     protected void addToTransaction(String transactionId, LogMinerEventRow row, Supplier<LogMinerEvent> eventSupplier) {
-        if (!isRecentlyProcessed(transactionId)) {
+        if (!isRecentlyProcessed(transactionId, row.getScn())) {
             InfinispanTransaction transaction = getTransactionCache().get(transactionId);
             if (transaction == null) {
                 LOGGER.trace("Transaction {} is not in cache, creating.", transactionId);

@@ -145,9 +145,10 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * Check whether a transaction has been recently processed through either a commit or rollback.
      *
      * @param transactionId the unique transaction id
+     * @param scn the system change number of the event being checked
      * @return true if the transaction has been recently processed, false otherwise
      */
-    protected boolean isRecentlyProcessed(String transactionId) {
+    protected boolean isRecentlyProcessed(String transactionId, Scn scn) {
         return false;
     }
 
@@ -369,11 +370,11 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
     protected void handleStart(LogMinerEventRow row) {
         final String transactionId = row.getTransactionId();
         final AbstractTransaction transaction = getTransactionCache().get(transactionId);
-        if (transaction == null && !isRecentlyProcessed(transactionId)) {
+        if (transaction == null && !isRecentlyProcessed(transactionId, row.getScn())) {
             getTransactionCache().put(transactionId, createTransaction(row));
             metrics.setActiveTransactions(getTransactionCache().size());
         }
-        else if (transaction != null && !isRecentlyProcessed(transactionId)) {
+        else if (transaction != null && !isRecentlyProcessed(transactionId, row.getScn())) {
             LOGGER.trace("Transaction {} is not yet committed and START event detected.", transactionId);
             transaction.start();
         }
@@ -387,7 +388,7 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      */
     protected void handleCommit(OraclePartition partition, LogMinerEventRow row) throws InterruptedException {
         final String transactionId = row.getTransactionId();
-        if (isRecentlyProcessed(transactionId)) {
+        if (isRecentlyProcessed(transactionId, row.getScn())) {
             LOGGER.debug("\tTransaction is already committed, skipped.");
             return;
         }

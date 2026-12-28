@@ -169,8 +169,10 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
     }
 
     @Override
-    protected boolean isRecentlyProcessed(String transactionId) {
-        return recentlyProcessedTransactionsCache.containsKey(transactionId);
+    protected boolean isRecentlyProcessed(String transactionId, Scn scn) {
+        // Oracle can reuse a transaction id (e.g. CDB$ROOT and a PDB have separate undo), so only events at or before its commit were processed.
+        final Scn processedScn = recentlyProcessedTransactionsCache.get(transactionId);
+        return processedScn != null && scn.compareTo(processedScn) <= 0;
     }
 
     @Override
@@ -224,7 +226,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
             LOGGER.warn("Event for abandoned transaction {}, skipped.", transactionId);
             return;
         }
-        if (!isRecentlyProcessed(transactionId)) {
+        if (!isRecentlyProcessed(transactionId, row.getScn())) {
             MemoryTransaction transaction = getTransactionCache().get(transactionId);
             if (transaction == null) {
                 LOGGER.trace("Transaction {} not in cache for DML, creating.", transactionId);
