@@ -309,8 +309,9 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
 
             processor.handleStart(getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
             processor.handleDataEvent(getInsertLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
-            processor.handleCommit(partition, getCommitLogMinerEventRow(Scn.valueOf(3L), TRANSACTION_ID_1));
+            assertThat(processor.getTransactionCache().isEmpty()).isTrue();
 
+            processor.handleCommit(partition, getCommitLogMinerEventRow(Scn.valueOf(3L), TRANSACTION_ID_1));
             assertThat(processor.getTransactionCache().isEmpty()).isTrue();
         }
     }
