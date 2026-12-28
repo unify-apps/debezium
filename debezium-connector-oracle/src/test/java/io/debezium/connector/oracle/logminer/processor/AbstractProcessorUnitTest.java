@@ -98,6 +98,7 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
         this.offsetContext = Mockito.mock(OracleOffsetContext.class);
         final CommitScn commitScn = CommitScn.valueOf((String) null);
         Mockito.when(this.offsetContext.getCommitScn()).thenReturn(commitScn);
+        Mockito.when(this.offsetContext.getSnapshotScn()).thenReturn(Scn.valueOf(0L));
         this.connection = createOracleConnection();
         this.schema = createOracleDatabaseSchema();
         this.metrics = createMetrics(schema);
