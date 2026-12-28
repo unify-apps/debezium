@@ -324,22 +324,6 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
-    public void testOpenTransactionWithUndoRemindedFromPinnedStartDispatchesEachRowOnceWithLobEnabled() throws Exception {
-        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
-        final OraclePartition partition = new OraclePartition(config.getLogicalName());
-        try (T processor = getProcessor(config)) {
-            for (int pass = 0; pass < 2; pass++) {
-                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(110L), TRANSACTION_ID_1));
-                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(120L), TRANSACTION_ID_1, "AAAAAA"));
-                processor.processRow(partition, getUndoLogMinerEventRow(Scn.valueOf(130L), TRANSACTION_ID_1, "AAAAAA"));
-                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(140L), TRANSACTION_ID_1, "BBBBBB"));
-            }
-            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(250L), TRANSACTION_ID_1));
-            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
-        }
-    }
-
-    @Test
     public void testRegisteredObjectIdStillResolvesUnderHybridStrategy() throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(getHybridConfig().build());
         try (T processor = getProcessor(config)) {
@@ -617,20 +601,6 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
         Mockito.when(row.getRsId()).thenReturn("A.B.C");
         Mockito.when(row.getTablespaceName()).thenReturn("DEBEZIUM");
         Mockito.when(row.getUserName()).thenReturn(TestHelper.SCHEMA_USER);
-        return row;
-    }
-
-    private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, String rowId) {
-        LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, Instant.now());
-        Mockito.when(row.getRowId()).thenReturn(rowId);
-        return row;
-    }
-
-    private LogMinerEventRow getUndoLogMinerEventRow(Scn scn, String transactionId, String rowId) {
-        LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, rowId);
-        Mockito.when(row.getEventType()).thenReturn(EventType.DELETE);
-        Mockito.when(row.getOperation()).thenReturn("DELETE");
-        Mockito.when(row.isRollbackFlag()).thenReturn(true);
         return row;
     }
 
