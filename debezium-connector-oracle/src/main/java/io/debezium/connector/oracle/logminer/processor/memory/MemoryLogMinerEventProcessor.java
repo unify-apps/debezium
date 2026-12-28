@@ -92,6 +92,9 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
 
     @Override
     protected void removeEventWithRowId(LogMinerEventRow row) {
+        if (isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+            return;
+        }
         MemoryTransaction transaction = getTransactionCache().get(row.getTransactionId());
         if (transaction == null) {
             if (isTransactionIdWithNoSequence(row.getTransactionId())) {
@@ -199,7 +202,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
     protected void finalizeTransactionCommit(String transactionId, Scn commitScn) {
         if (getConfig().isLobEnabled()) {
             // cache recently committed transactions by transaction id
-            recentlyProcessedTransactionsCache.put(transactionId, commitScn);
+            recentlyProcessedTransactionsCache.merge(transactionId, commitScn, (cached, scn) -> cached.compareTo(scn) >= 0 ? cached : scn);
         }
     }
 
@@ -208,7 +211,14 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
         transactionCache.remove(transactionId);
         abandonedTransactionsCache.remove(transactionId);
         if (getConfig().isLobEnabled()) {
-            recentlyProcessedTransactionsCache.put(transactionId, rollbackScn);
+            recentlyProcessedTransactionsCache.merge(transactionId, rollbackScn, (cached, scn) -> cached.compareTo(scn) >= 0 ? cached : scn);
+        }
+    }
+
+    @Override
+    protected void handleRollback(LogMinerEventRow row) {
+        if (!isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+            super.handleRollback(row);
         }
     }
 

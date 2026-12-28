@@ -715,7 +715,7 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
         return cappedEndScn.compareTo(currentScn) < 0 ? cappedEndScn : currentScn;
     }
 
-    private Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn) throws SQLException {
+    Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn) throws SQLException {
         Scn currentScn = archiveLogOnlyMode
                 ? getMaxArchiveLogScn(currentLogFiles)
                 : connection.getCurrentScn();

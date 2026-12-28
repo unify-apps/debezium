@@ -8,27 +8,36 @@ package io.debezium.connector.oracle.logminer;
 import static org.fest.assertions.Assertions.assertThat;
 
 import org.junit.Test;
+import org.mockito.Mockito;
 
+import io.debezium.connector.oracle.OracleConnection;
+import io.debezium.connector.oracle.OracleConnectorConfig;
+import io.debezium.connector.oracle.OracleStreamingChangeEventSourceMetrics;
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.util.TestHelper;
 
 public class LogMinerEndScnTest {
 
-    @Test
-    public void pinnedStartAdvancesByAtMostOneMaxBatchPerPass() {
-        Scn prevEnd = Scn.valueOf(1_400_000L);
-        final Scn current = Scn.valueOf(10_000_000L);
-        for (int pass = 0; pass < 5; pass++) {
-            final Scn end = LogMinerStreamingChangeEventSource.endScnPastPreviousEnd(prevEnd, current, 400_000);
-            assertThat(end).isEqualTo(prevEnd.add(Scn.valueOf(400_000L)));
-            assertThat(end.compareTo(prevEnd)).isGreaterThan(0);
-            prevEnd = end;
-        }
-    }
+    private static final int MAX = 400_000;
 
     @Test
-    public void endNeverPassesTheCurrentScn() {
-        final Scn current = Scn.valueOf(1_500_000L);
-        assertThat(LogMinerStreamingChangeEventSource.endScnPastPreviousEnd(Scn.valueOf(1_400_000L), current, 400_000)).isEqualTo(current);
-        assertThat(LogMinerStreamingChangeEventSource.endScnPastPreviousEnd(current, current, 400_000)).isEqualTo(current);
+    public void pinnedStartAdvancesTheEndByOneMaxBatchPerPassAndStopsAtTheCurrentScn() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.LOG_MINING_BATCH_SIZE_MAX, MAX).build());
+        final OracleConnection connection = Mockito.mock(OracleConnection.class);
+        Mockito.when(connection.getCurrentScn()).thenReturn(Scn.valueOf(2_000_000L));
+        final OracleStreamingChangeEventSourceMetrics metrics = Mockito.mock(OracleStreamingChangeEventSourceMetrics.class);
+        Mockito.when(metrics.getBatchSize()).thenReturn(MAX);
+        final LogMinerStreamingChangeEventSource source = new LogMinerStreamingChangeEventSource(
+                config, connection, null, null, null, null, TestHelper.defaultConfig().build(), metrics);
+
+        final Scn pinnedStart = Scn.valueOf(1_000L);
+        Scn prevEnd = source.calculateEndScn(connection, pinnedStart, null);
+        assertThat(prevEnd).isEqualTo(Scn.valueOf(401_000L));
+        for (long expected : new long[]{ 801_000L, 1_201_000L, 1_601_000L, 2_000_000L, 2_000_000L }) {
+            final Scn end = source.calculateEndScn(connection, pinnedStart, prevEnd);
+            assertThat(end).isEqualTo(Scn.valueOf(expected));
+            prevEnd = end;
+        }
     }
 }
