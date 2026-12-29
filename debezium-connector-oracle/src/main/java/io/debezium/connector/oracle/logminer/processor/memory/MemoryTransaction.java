@@ -7,7 +7,9 @@ package io.debezium.connector.oracle.logminer.processor.memory;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +29,7 @@ public class MemoryTransaction extends AbstractTransaction {
 
     private int numberOfEvents;
     private List<LogMinerEvent> events;
+    private final Map<Integer, String> undoneRowIds = new HashMap<>();
 
     public MemoryTransaction(String transactionId, Scn startScn, Instant changeTime, String userName) {
         super(transactionId, startScn, changeTime, userName);
@@ -54,13 +57,21 @@ public class MemoryTransaction extends AbstractTransaction {
     }
 
     public boolean removeEventWithRowId(String rowId) {
-        return events.removeIf(event -> {
-            if (event.getRowId().equals(rowId)) {
+        boolean removed = false;
+        // Only slots already reached in this pass: a later slot holds a re-mined event the undo cannot refer to yet.
+        for (int i = 0; i < Math.min(numberOfEvents, events.size()); i++) {
+            final LogMinerEvent event = events.get(i);
+            if (event != null && event.getRowId().equals(rowId)) {
                 LOGGER.trace("Undo applied for event {}.", event);
-                return true;
+                events.set(i, null);
+                undoneRowIds.put(i, rowId);
+                removed = true;
             }
-            return false;
-        });
+            else if (event == null && rowId.equals(undoneRowIds.get(i))) {
+                removed = true;
+            }
+        }
+        return removed;
     }
 
     @Override

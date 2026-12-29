@@ -171,7 +171,9 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
                         }
 
                         Instant start = Instant.now();
-                        endScn = calculateEndScn(jdbcConnection, startScn, endScn);
+                        if (retryAttempts == 1) {
+                            endScn = calculateEndScn(jdbcConnection, startScn, endScn);
+                        }
 
                         // This is a small window where when archive log only mode has completely caught up to the last
                         // record in the archive logs that both the start and end values are identical. In this use
@@ -709,7 +711,7 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
      * @return the ending system change number to be used for the upcoming mining session, never {@code null}
      * @throws SQLException if the current max system change number cannot be obtained from the database
      */
-    private Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn) throws SQLException {
+    Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn) throws SQLException {
         Scn currentScn = archiveLogOnlyMode
                 ? getMaxArchiveLogScn(currentLogFiles)
                 : connection.getCurrentScn();
@@ -738,14 +740,13 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
             return currentScn;
         }
         else {
-            if (prevEndScn != null && topScnToMine.compareTo(prevEndScn) <= 0) {
-                LOGGER.debug("Max batch size too small, using current SCN {} as end SCN.", currentScn);
-                return currentScn;
-            }
-            streamingMetrics.changeSleepingTime(false);
-            if (topScnToMine.compareTo(startScn) < 0) {
-                LOGGER.debug("Top SCN calculation resulted in end before start SCN, using current SCN {} as end SCN.", currentScn);
-                return currentScn;
+            final boolean pinnedStart = prevEndScn != null && topScnToMine.compareTo(prevEndScn) <= 0;
+            if (!pinnedStart) {
+                streamingMetrics.changeSleepingTime(false);
+                if (topScnToMine.compareTo(startScn) < 0) {
+                    LOGGER.debug("Top SCN calculation resulted in end before start SCN, using current SCN {} as end SCN.", currentScn);
+                    return currentScn;
+                }
             }
 
             if (prevEndScn != null) {
@@ -765,6 +766,19 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
                         }
                     }
                 }
+            }
+
+            if (pinnedStart) {
+                // Every pass re-reads from the pinned start, so grow the step with that span, but only while the last pass (query and fetch) took under half the query timeout.
+                final long span = prevEndScn.subtract(startScn).longValue();
+                final boolean roomToDouble = connectorConfig.getLogMiningQueryTimeoutMs()
+                        .map(timeoutMs -> streamingMetrics.getLastBatchProcessingTimeInMilliseconds() < timeoutMs / 2)
+                        .orElse(true);
+                final long maxBatchSize = connectorConfig.getLogMiningBatchSizeMax();
+                final Scn steppedEndScn = prevEndScn.add(Scn.valueOf(roomToDouble ? Math.max(maxBatchSize, span) : maxBatchSize));
+                final Scn endScn = steppedEndScn.compareTo(currentScn) < 0 ? steppedEndScn : currentScn;
+                LOGGER.debug("Max batch size too small, using {} as end SCN.", endScn);
+                return endScn;
             }
 
             LOGGER.debug("Using Top SCN calculation {} as end SCN. currentScn {}, startScn {}", topScnToMine, currentScn, startScn);

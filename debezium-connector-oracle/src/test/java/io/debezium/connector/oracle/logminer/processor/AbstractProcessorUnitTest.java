@@ -98,6 +98,7 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
         this.offsetContext = Mockito.mock(OracleOffsetContext.class);
         final CommitScn commitScn = CommitScn.valueOf((String) null);
         Mockito.when(this.offsetContext.getCommitScn()).thenReturn(commitScn);
+        Mockito.when(this.offsetContext.getSnapshotScn()).thenReturn(Scn.valueOf(0L));
         this.connection = createOracleConnection();
         this.schema = createOracleDatabaseSchema();
         this.metrics = createMetrics(schema);
@@ -280,6 +281,289 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
             assertThat(processor.getTransactionCache().isEmpty()).isFalse();
             assertThat(processor.getTransactionCache().get(TRANSACTION_ID_1)).isNull();
             assertThat(processor.getTransactionCache().get(TRANSACTION_ID_2)).isNotNull();
+        }
+    }
+
+    @Test
+    public void testLaterTransactionReusingCommittedTransactionIdIsDispatchedOnceWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+            for (int pass = 0; pass < 2; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            }
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReplayedRollbackDoesNotDiscardALaterTransactionReusingTheIdWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(90L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(95L), TRANSACTION_ID_1));
+            processor.processRow(partition, getRollbackLogMinerEventRow(Scn.valueOf(100L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(150L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(160L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(200L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(300L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(310L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(90L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(95L), TRANSACTION_ID_1));
+            processor.processRow(partition, getRollbackLogMinerEventRow(Scn.valueOf(100L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(400L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReplayedUndoRowDoesNotRemoveALaterTransactionsEventWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+
+            final LogMinerEventRow replayedUndo = getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1);
+            Mockito.when(replayedUndo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, replayedUndo);
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReplayedCommitDoesNotDiscardALaterOpenTransactionReusingTheIdWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReMinedUndoKeepsLaterEventPositionsWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 2; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "BBBB"));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReMinedUndoOfARowChangedAgainDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(2, 0);
+    }
+
+    @Test
+    public void testThreeReMinedPassesOfAnUndoneRowChangedAgainDispatchOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(3, 0);
+    }
+
+    @Test
+    public void testUndoMinedInALaterPassThanItsChangeDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(2, 1);
+    }
+
+    @Test
+    public void testUndoMinedTwoPassesAfterItsChangeDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(3, 2);
+    }
+
+    private void assertSameRowUndoneAndChangedAgainDispatchesOnce(int passes, int passesEndingAfterTheChange) throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < passes; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+                if (pass < passesEndingAfterTheChange) {
+                    continue;
+                }
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "AAAA"));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            Mockito.verify(offsetContext, Mockito.never()).setEventScn(Scn.valueOf(11L));
+            Mockito.verify(offsetContext).setEventScn(Scn.valueOf(13L));
+        }
+    }
+
+    @Test
+    public void testReMinedSkippedParseFailureBeforeAnUndoDispatchesTheLaterEventOnceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", true, 2, true, 1);
+    }
+
+    @Test
+    public void testReMinedSkippedParseFailureDoesNotDispatchTheNextEventTwiceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", true, 2, false, 1);
+    }
+
+    @Test
+    public void testThreeReMinedPassesOfASkippedParseFailureInSkipModeDispatchTheNextEventOnceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("skip", true, 3, false, 1);
+    }
+
+    @Test
+    public void testParseFailureSkippedInSkipModeIsReMinedInPlaceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("skip", true, 2, true, 1);
+    }
+
+    @Test
+    public void testSkippedParseFailureWithLobDisabledDispatchesTheOtherEventOnce() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", false, 1, false, 1);
+    }
+
+    @Test
+    public void testTransactionWithOnlySkippedParseFailuresCommitsWithNothingDispatched() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, true)
+                .with(OracleConnectorConfig.EVENT_PROCESSING_FAILURE_HANDLING_MODE, "warn").build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 2; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getMalformedInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(processor.getTransactionCache().isEmpty()).isTrue();
+        }
+    }
+
+    private void assertSkippedParseFailureIsReMinedInPlace(String failureMode, boolean lob, int passes, boolean undoFirstEvent, int expectedDispatches) throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, lob)
+                .with(OracleConnectorConfig.EVENT_PROCESSING_FAILURE_HANDLING_MODE, failureMode).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < passes; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getMalformedInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA"));
+                if (undoFirstEvent) {
+                    final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "AAAA");
+                    Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                    processor.processRow(partition, undo);
+                    processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1, "BBBB"));
+                }
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(15L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(expectedDispatches)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            Mockito.verify(offsetContext, Mockito.never()).setEventScn(Scn.valueOf(11L));
+            Mockito.verify(offsetContext).setEventScn(Scn.valueOf(undoFirstEvent ? 14L : 12L));
+        }
+    }
+
+    @Test
+    public void testReMinedUndoOfAnAlreadyUndoneEventDoesNotWarnWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 4; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                for (int i = 0; i < 50; i++) {
+                    processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L + 2 * i), TRANSACTION_ID_1, "ROW" + i));
+                    final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L + 2 * i), TRANSACTION_ID_1, "ROW" + i);
+                    Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                    processor.processRow(partition, undo);
+                }
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(200L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(0L);
+        }
+    }
+
+    @Test
+    public void testReMinedSequenceLessUndoOfAnAlreadyUndoneEventDoesNotWarnWithLobEnabled() throws Exception {
+        final String transactionId = "0a001b0000000001";
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 4; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), transactionId));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), transactionId, "AAAA"));
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), "0a001b00ffffffff", "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(13L), transactionId));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(0L);
+        }
+    }
+
+    @Test
+    public void testUndoOfARowThatWasNeverChangedStillWarns() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+            final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "ZZZZ");
+            Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, undo);
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(1L);
+        }
+    }
+
+    @Test
+    public void testUndoWithNoSequenceDoesNotRemoveAnEventFromALaterTransactionWithLobEnabled() throws Exception {
+        final String committed = "0a001b0000000001";
+        final String later = "0a001b0000000002";
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(50L), committed));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(60L), committed));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(70L), committed));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(300L), later));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(310L), later));
+
+            final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(100L), "0a001b00ffffffff");
+            Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, undo);
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(400L), later));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
         }
     }
 
@@ -545,6 +829,18 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId) {
         return getInsertLogMinerEventRow(scn, transactionId, Instant.now());
+    }
+
+    private LogMinerEventRow getMalformedInsertLogMinerEventRow(Scn scn, String transactionId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, "MMMM");
+        Mockito.when(row.getRedoSql()).thenReturn("malformed");
+        return row;
+    }
+
+    private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, String rowId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId);
+        Mockito.when(row.getRowId()).thenReturn(rowId);
+        return row;
     }
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, Instant changeTime) {

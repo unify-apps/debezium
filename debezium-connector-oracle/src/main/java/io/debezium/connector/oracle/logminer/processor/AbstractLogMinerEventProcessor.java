@@ -145,9 +145,10 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * Check whether a transaction has been recently processed through either a commit or rollback.
      *
      * @param transactionId the unique transaction id
+     * @param scn the system change number of the event being checked
      * @return true if the transaction has been recently processed, false otherwise
      */
-    protected boolean isRecentlyProcessed(String transactionId) {
+    protected boolean isRecentlyProcessed(String transactionId, Scn scn) {
         return false;
     }
 
@@ -369,11 +370,11 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
     protected void handleStart(LogMinerEventRow row) {
         final String transactionId = row.getTransactionId();
         final AbstractTransaction transaction = getTransactionCache().get(transactionId);
-        if (transaction == null && !isRecentlyProcessed(transactionId)) {
+        if (transaction == null && !isRecentlyProcessed(transactionId, row.getScn())) {
             getTransactionCache().put(transactionId, createTransaction(row));
             metrics.setActiveTransactions(getTransactionCache().size());
         }
-        else if (transaction != null && !isRecentlyProcessed(transactionId)) {
+        else if (transaction != null && !isRecentlyProcessed(transactionId, row.getScn())) {
             LOGGER.trace("Transaction {} is not yet committed and START event detected.", transactionId);
             transaction.start();
         }
@@ -387,7 +388,7 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      */
     protected void handleCommit(OraclePartition partition, LogMinerEventRow row) throws InterruptedException {
         final String transactionId = row.getTransactionId();
-        if (isRecentlyProcessed(transactionId)) {
+        if (isRecentlyProcessed(transactionId, row.getScn())) {
             LOGGER.debug("\tTransaction is already committed, skipped.");
             return;
         }
@@ -415,16 +416,14 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
 
         counters.commitCount++;
 
-        int numEvents = getTransactionEventCount(transaction);
+        final int numEvents = getTransactionEventCount(transaction);
         LOGGER.trace("Commit (smallest SCN {}) {}", smallestScn, row);
         LOGGER.trace("Transaction {} has {} events", transactionId, numEvents);
 
         final ZoneOffset databaseOffset = metrics.getDatabaseOffset();
 
-        final boolean skipExcludedUserName = isTransactionUserExcluded(transaction);
+        final boolean skipExcludedUserName = isTransactionUserExcluded(transaction, numEvents);
         TransactionCommitConsumer.Handler<LogMinerEvent> delegate = new TransactionCommitConsumer.Handler<LogMinerEvent>() {
-            private int numEvents = getTransactionEventCount(transaction);
-
             @Override
             public void accept(LogMinerEvent event, long eventsProcessed) throws InterruptedException {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
@@ -496,7 +495,7 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
         }
 
         offsetContext.setEventScn(commitScn);
-        if (getTransactionEventCount(transaction) > 0 && !skipExcludedUserName) {
+        if (numEvents > 0 && !skipExcludedUserName) {
             dispatcher.dispatchTransactionCommittedEvent(partition, offsetContext);
         }
         else {
@@ -551,11 +550,12 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * Check whether the supplied username associated with the specified transaction is excluded.
      *
      * @param transaction the transaction, never {@code null}
+     * @param numEvents the number of events in the transaction
      * @return true if the transaction should be skipped; false if transaction should be emitted
      */
-    protected boolean isTransactionUserExcluded(T transaction) {
+    protected boolean isTransactionUserExcluded(T transaction, int numEvents) {
         if (transaction != null) {
-            if (transaction.getUserName() == null && getTransactionEventCount(transaction) > 0) {
+            if (transaction.getUserName() == null && numEvents > 0) {
                 LOGGER.debug("Detected transaction with null username {}", transaction);
                 return false;
             }
@@ -573,6 +573,10 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * @param row the result set row
      */
     protected void handleRollback(LogMinerEventRow row) {
+        if (isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+            LOGGER.debug("\tTransaction is already rolled back, skipped.");
+            return;
+        }
         if (getTransactionCache().containsKey(row.getTransactionId())) {
             LOGGER.trace("Transaction {} was rolled back.", row.getTransactionId());
             finalizeTransactionRollback(row.getTransactionId(), row.getScn());
@@ -829,7 +833,9 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
             // with a rollback flag to indicate that the prior event should be omitted. In this
             // use case, the transaction can still be committed, so we need to manually rollback
             // the previous DML event when this use case occurs.
-            removeEventWithRowId(row);
+            if (!isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+                removeEventWithRowId(row);
+            }
             return;
         }
 

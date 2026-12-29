@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -104,7 +105,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
                 for (String transactionKey : getTransactionCache().keySet()) {
                     if (transactionKey.startsWith(transactionPrefix)) {
                         transaction = getTransactionCache().get(transactionKey);
-                        if (transaction != null && transaction.removeEventWithRowId(row.getRowId())) {
+                        if (transaction != null && transaction.getStartScn().compareTo(row.getScn()) <= 0 && transaction.removeEventWithRowId(row.getRowId())) {
                             // We successfully found a transaction with the same XISUSN and XIDSLT and that
                             // transaction included a change for the specified row id.
                             LOGGER.debug("Undo change '{}' applied to transaction '{}'", row, transactionKey);
@@ -169,8 +170,10 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
     }
 
     @Override
-    protected boolean isRecentlyProcessed(String transactionId) {
-        return recentlyProcessedTransactionsCache.containsKey(transactionId);
+    protected boolean isRecentlyProcessed(String transactionId, Scn scn) {
+        // Oracle can reuse a transaction id (e.g. CDB$ROOT and a PDB have separate undo), so only events at or before its commit were processed.
+        final Scn processedScn = recentlyProcessedTransactionsCache.get(transactionId);
+        return processedScn != null && scn.compareTo(processedScn) <= 0;
     }
 
     @Override
@@ -190,7 +193,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
 
     @Override
     protected Iterator<LogMinerEvent> getTransactionEventIterator(MemoryTransaction transaction) {
-        return transaction.getEvents().iterator();
+        return transaction.getEvents().stream().filter(Objects::nonNull).iterator();
     }
 
     @Override
@@ -224,7 +227,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
             LOGGER.warn("Event for abandoned transaction {}, skipped.", transactionId);
             return;
         }
-        if (!isRecentlyProcessed(transactionId)) {
+        if (!isRecentlyProcessed(transactionId, row.getScn())) {
             MemoryTransaction transaction = getTransactionCache().get(transactionId);
             if (transaction == null) {
                 LOGGER.trace("Transaction {} not in cache for DML, creating.", transactionId);
@@ -232,21 +235,16 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
                 getTransactionCache().put(transactionId, transaction);
             }
 
-            // Peek at the next event id without consuming it so that an event skipped due to a DML
-            // parse failure (see getEventFromSupplier) neither consumes an event slot nor breaks the
-            // event list/counter alignment relied upon for re-mining de-duplication.
             int eventId = transaction.getNumberOfEvents();
             if (transaction.getEvents().size() <= eventId) {
+                // A re-mined pass does not re-parse a row, so a skipped parse failure keeps an empty slot.
                 final LogMinerEvent event = getEventFromSupplier(row, eventSupplier);
-                if (event == null) {
-                    // The event could not be parsed and the failure handling mode is not FAIL.
-                    return;
-                }
-                // Add new event at eventId offset
                 LOGGER.trace("Transaction {}, adding event reference at index {}", transactionId, eventId);
                 transaction.getNextEventId();
                 transaction.getEvents().add(event);
-                metrics.calculateLagMetrics(row.getChangeTime());
+                if (event != null) {
+                    metrics.calculateLagMetrics(row.getChangeTime());
+                }
             }
             else {
                 // Event already exists at this offset from a prior mining iteration; only advance.
@@ -265,7 +263,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
 
     @Override
     protected int getTransactionEventCount(MemoryTransaction transaction) {
-        return transaction.getEvents().size();
+        return (int) transaction.getEvents().stream().filter(Objects::nonNull).count();
     }
 
     @Override
