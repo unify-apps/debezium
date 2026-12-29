@@ -7,7 +7,9 @@ package io.debezium.connector.oracle.logminer.processor.memory;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +29,7 @@ public class MemoryTransaction extends AbstractTransaction {
 
     private int numberOfEvents;
     private List<LogMinerEvent> events;
+    private final Map<Integer, String> undoneRowIds = new HashMap<>();
 
     public MemoryTransaction(String transactionId, Scn startScn, Instant changeTime, String userName) {
         super(transactionId, startScn, changeTime, userName);
@@ -61,6 +64,10 @@ public class MemoryTransaction extends AbstractTransaction {
             if (event != null && event.getRowId().equals(rowId)) {
                 LOGGER.trace("Undo applied for event {}.", event);
                 events.set(i, null);
+                undoneRowIds.put(i, rowId);
+                removed = true;
+            }
+            else if (event == null && rowId.equals(undoneRowIds.get(i))) {
                 removed = true;
             }
         }

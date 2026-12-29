@@ -490,6 +490,62 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testReMinedUndoOfAnAlreadyUndoneEventDoesNotWarnWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 4; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                for (int i = 0; i < 50; i++) {
+                    processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L + 2 * i), TRANSACTION_ID_1, "ROW" + i));
+                    final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L + 2 * i), TRANSACTION_ID_1, "ROW" + i);
+                    Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                    processor.processRow(partition, undo);
+                }
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(200L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(0L);
+        }
+    }
+
+    @Test
+    public void testReMinedSequenceLessUndoOfAnAlreadyUndoneEventDoesNotWarnWithLobEnabled() throws Exception {
+        final String transactionId = "0a001b0000000001";
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 4; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), transactionId));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), transactionId, "AAAA"));
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), "0a001b00ffffffff", "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(13L), transactionId));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(0L);
+        }
+    }
+
+    @Test
+    public void testUndoOfARowThatWasNeverChangedStillWarns() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+            final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "ZZZZ");
+            Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, undo);
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(1L);
+        }
+    }
+
+    @Test
     public void testUndoWithNoSequenceDoesNotRemoveAnEventFromALaterTransactionWithLobEnabled() throws Exception {
         final String committed = "0a001b0000000001";
         final String later = "0a001b0000000002";

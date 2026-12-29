@@ -171,7 +171,9 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
                         }
 
                         Instant start = Instant.now();
-                        endScn = calculateEndScn(jdbcConnection, startScn, endScn, retryAttempts);
+                        if (retryAttempts == 1) {
+                            endScn = calculateEndScn(jdbcConnection, startScn, endScn);
+                        }
 
                         // This is a small window where when archive log only mode has completely caught up to the last
                         // record in the archive logs that both the start and end values are identical. In this use
@@ -709,10 +711,6 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
      * @return the ending system change number to be used for the upcoming mining session, never {@code null}
      * @throws SQLException if the current max system change number cannot be obtained from the database
      */
-    Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn, int attempt) throws SQLException {
-        return attempt > 1 && prevEndScn != null ? prevEndScn : calculateEndScn(connection, startScn, prevEndScn);
-    }
-
     Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn) throws SQLException {
         Scn currentScn = archiveLogOnlyMode
                 ? getMaxArchiveLogScn(currentLogFiles)

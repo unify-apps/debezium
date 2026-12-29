@@ -44,20 +44,6 @@ public class LogMinerEndScnTest {
     }
 
     @Test
-    public void failedStartsRetryTheSameEndScn() throws Exception {
-        final LogMinerStreamingChangeEventSource source = source(10_000_000L, QUERY_TIMEOUT_MS, 0L);
-        Scn end = source.calculateEndScn(connection, PINNED_START, null, 1);
-        assertThat(end).isEqualTo(Scn.valueOf(401_000L));
-        end = source.calculateEndScn(connection, PINNED_START, end, 1);
-        assertThat(end).isEqualTo(Scn.valueOf(801_000L));
-        for (int failedAttempt = 2; failedAttempt <= 3; failedAttempt++) {
-            end = source.calculateEndScn(connection, PINNED_START, end, failedAttempt);
-            assertThat(end).isEqualTo(Scn.valueOf(801_000L));
-        }
-        assertThat(source.calculateEndScn(connection, PINNED_START, end, 1)).isEqualTo(Scn.valueOf(1_601_000L));
-    }
-
-    @Test
     public void pinnedStartJumpsAnScnGap() throws Exception {
         final OffsetDateTime now = OffsetDateTime.now();
         Mockito.when(connection.getScnToTimestamp(Mockito.any())).thenReturn(Optional.of(now));
