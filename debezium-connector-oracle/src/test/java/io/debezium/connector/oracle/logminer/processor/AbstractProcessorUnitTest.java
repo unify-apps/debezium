@@ -531,6 +531,48 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testUndoWithNoRowIdAfterAnUndoneSlotWarnsWithLobEnabled() throws Exception {
+        assertNullRowIdUndoWarns(TRANSACTION_ID_1, TRANSACTION_ID_1, false);
+    }
+
+    @Test
+    public void testSequenceLessUndoWithNoRowIdAfterAnUndoneSlotWarnsWithLobEnabled() throws Exception {
+        assertNullRowIdUndoWarns("0a001b0000000001", "0a001b00ffffffff", false);
+    }
+
+    @Test
+    public void testUndoWithNoRowIdAfterASkippedParseFailureWarnsWithLobEnabled() throws Exception {
+        assertNullRowIdUndoWarns(TRANSACTION_ID_1, TRANSACTION_ID_1, true);
+    }
+
+    private void assertNullRowIdUndoWarns(String transactionId, String undoTransactionId, boolean parseFailure) throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true)
+                .with(OracleConnectorConfig.EVENT_PROCESSING_FAILURE_HANDLING_MODE, "skip").build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        final LogInterceptor logs = new LogInterceptor("io.debezium.connector.oracle.logminer.processor");
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), transactionId));
+            if (parseFailure) {
+                processor.processRow(partition, getMalformedInsertLogMinerEventRow(Scn.valueOf(11L), transactionId));
+            }
+            else {
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), transactionId, "AAAA"));
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), undoTransactionId, "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+            }
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(13L), transactionId, "BBBB"));
+            final LogMinerEventRow nullUndo = getInsertLogMinerEventRow(Scn.valueOf(14L), undoTransactionId, (String) null);
+            Mockito.when(nullUndo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, nullUndo);
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(15L), transactionId));
+            assertThat(logs.countOccurrences("Cannot undo change")).isEqualTo(1L);
+            Mockito.verify(offsetContext, Mockito.times(1)).setEventScn(Scn.valueOf(13L));
+            Mockito.verify(offsetContext, Mockito.never()).setEventScn(Scn.valueOf(11L));
+        }
+    }
+
+    @Test
     public void testUndoOfARowThatWasNeverChangedStillWarns() throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
         final OraclePartition partition = new OraclePartition(config.getLogicalName());
