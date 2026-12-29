@@ -416,16 +416,14 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
 
         counters.commitCount++;
 
-        int numEvents = getTransactionEventCount(transaction);
+        final int numEvents = getTransactionEventCount(transaction);
         LOGGER.trace("Commit (smallest SCN {}) {}", smallestScn, row);
         LOGGER.trace("Transaction {} has {} events", transactionId, numEvents);
 
         final ZoneOffset databaseOffset = metrics.getDatabaseOffset();
 
-        final boolean skipExcludedUserName = isTransactionUserExcluded(transaction);
+        final boolean skipExcludedUserName = isTransactionUserExcluded(transaction, numEvents);
         TransactionCommitConsumer.Handler<LogMinerEvent> delegate = new TransactionCommitConsumer.Handler<LogMinerEvent>() {
-            private int numEvents = getTransactionEventCount(transaction);
-
             @Override
             public void accept(LogMinerEvent event, long eventsProcessed) throws InterruptedException {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
@@ -497,7 +495,7 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
         }
 
         offsetContext.setEventScn(commitScn);
-        if (getTransactionEventCount(transaction) > 0 && !skipExcludedUserName) {
+        if (numEvents > 0 && !skipExcludedUserName) {
             dispatcher.dispatchTransactionCommittedEvent(partition, offsetContext);
         }
         else {
@@ -552,11 +550,12 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * Check whether the supplied username associated with the specified transaction is excluded.
      *
      * @param transaction the transaction, never {@code null}
+     * @param numEvents the number of events in the transaction
      * @return true if the transaction should be skipped; false if transaction should be emitted
      */
-    protected boolean isTransactionUserExcluded(T transaction) {
+    protected boolean isTransactionUserExcluded(T transaction, int numEvents) {
         if (transaction != null) {
-            if (transaction.getUserName() == null && getTransactionEventCount(transaction) > 0) {
+            if (transaction.getUserName() == null && numEvents > 0) {
                 LOGGER.debug("Detected transaction with null username {}", transaction);
                 return false;
             }
