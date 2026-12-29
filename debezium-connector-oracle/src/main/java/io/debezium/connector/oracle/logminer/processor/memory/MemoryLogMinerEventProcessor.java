@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -104,7 +105,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
                 for (String transactionKey : getTransactionCache().keySet()) {
                     if (transactionKey.startsWith(transactionPrefix)) {
                         transaction = getTransactionCache().get(transactionKey);
-                        if (transaction != null && transaction.removeEventWithRowId(row.getRowId())) {
+                        if (transaction != null && transaction.getStartScn().compareTo(row.getScn()) <= 0 && transaction.removeEventWithRowId(row.getRowId())) {
                             // We successfully found a transaction with the same XISUSN and XIDSLT and that
                             // transaction included a change for the specified row id.
                             LOGGER.debug("Undo change '{}' applied to transaction '{}'", row, transactionKey);
@@ -192,7 +193,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
 
     @Override
     protected Iterator<LogMinerEvent> getTransactionEventIterator(MemoryTransaction transaction) {
-        return transaction.getEvents().iterator();
+        return transaction.getEvents().stream().filter(Objects::nonNull).iterator();
     }
 
     @Override
@@ -267,7 +268,7 @@ public class MemoryLogMinerEventProcessor extends AbstractLogMinerEventProcessor
 
     @Override
     protected int getTransactionEventCount(MemoryTransaction transaction) {
-        return transaction.getEvents().size();
+        return (int) transaction.getEvents().stream().filter(Objects::nonNull).count();
     }
 
     @Override

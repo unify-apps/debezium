@@ -100,7 +100,12 @@ public abstract class AbstractInfinispanLogMinerEventProcessor extends AbstractL
             final String transactionPrefix = getTransactionIdPrefix(row.getTransactionId());
             LOGGER.debug("Undo change refers to a transaction that has no explicit sequence, '{}'", row.getTransactionId());
             LOGGER.debug("Checking all transactions with prefix '{}'", transactionPrefix);
-            eventKeys = getTransactionKeysWithPrefix(transactionPrefix);
+            eventKeys = getTransactionKeysWithPrefix(transactionPrefix).stream()
+                    .filter(k -> {
+                        final InfinispanTransaction transaction = getTransactionCache().get(k.substring(0, k.lastIndexOf('-')));
+                        return transaction == null || transaction.getStartScn().compareTo(row.getScn()) <= 0;
+                    })
+                    .collect(Collectors.toList());
             if (!eventKeys.isEmpty()) {
                 for (String eventKey : eventKeys) {
                     final LogMinerEvent event = getEventCache().get(eventKey);

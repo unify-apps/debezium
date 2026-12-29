@@ -364,6 +364,46 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testReMinedUndoKeepsLaterEventPositionsWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 2; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "BBBB"));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testUndoWithNoSequenceDoesNotRemoveAnEventFromALaterTransactionWithLobEnabled() throws Exception {
+        final String committed = "0a001b0000000001";
+        final String later = "0a001b0000000002";
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(50L), committed));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(60L), committed));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(70L), committed));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(300L), later));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(310L), later));
+
+            final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(100L), "0a001b00ffffffff");
+            Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, undo);
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(400L), later));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
     public void testRegisteredObjectIdStillResolvesUnderHybridStrategy() throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(getHybridConfig().build());
         try (T processor = getProcessor(config)) {
@@ -625,6 +665,12 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId) {
         return getInsertLogMinerEventRow(scn, transactionId, Instant.now());
+    }
+
+    private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, String rowId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId);
+        Mockito.when(row.getRowId()).thenReturn(rowId);
+        return row;
     }
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, Instant changeTime) {

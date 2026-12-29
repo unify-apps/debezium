@@ -54,13 +54,17 @@ public class MemoryTransaction extends AbstractTransaction {
     }
 
     public boolean removeEventWithRowId(String rowId) {
-        return events.removeIf(event -> {
-            if (event.getRowId().equals(rowId)) {
+        boolean removed = false;
+        for (int i = 0; i < events.size(); i++) {
+            final LogMinerEvent event = events.get(i);
+            if (event != null && event.getRowId().equals(rowId)) {
                 LOGGER.trace("Undo applied for event {}.", event);
-                return true;
+                // A re-mined pass matches events by position, so an undone event keeps its slot.
+                events.set(i, null);
+                removed = true;
             }
-            return false;
-        });
+        }
+        return removed;
     }
 
     @Override
