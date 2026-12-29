@@ -382,6 +382,48 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testReMinedUndoOfARowChangedAgainDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(2, 0);
+    }
+
+    @Test
+    public void testThreeReMinedPassesOfAnUndoneRowChangedAgainDispatchOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(3, 0);
+    }
+
+    @Test
+    public void testUndoMinedInALaterPassThanItsChangeDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(2, 1);
+    }
+
+    @Test
+    public void testUndoMinedTwoPassesAfterItsChangeDispatchesTheLaterChangeOnceWithLobEnabled() throws Exception {
+        assertSameRowUndoneAndChangedAgainDispatchesOnce(3, 2);
+    }
+
+    private void assertSameRowUndoneAndChangedAgainDispatchesOnce(int passes, int passesEndingAfterTheChange) throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < passes; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1, "AAAA"));
+                if (pass < passesEndingAfterTheChange) {
+                    continue;
+                }
+                final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA");
+                Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                processor.processRow(partition, undo);
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "AAAA"));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            Mockito.verify(offsetContext, Mockito.never()).setEventScn(Scn.valueOf(11L));
+            Mockito.verify(offsetContext).setEventScn(Scn.valueOf(13L));
+        }
+    }
+
+    @Test
     public void testUndoWithNoSequenceDoesNotRemoveAnEventFromALaterTransactionWithLobEnabled() throws Exception {
         final String committed = "0a001b0000000001";
         final String later = "0a001b0000000002";
