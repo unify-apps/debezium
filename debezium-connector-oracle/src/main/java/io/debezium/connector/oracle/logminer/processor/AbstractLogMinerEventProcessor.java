@@ -574,6 +574,10 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
      * @param row the result set row
      */
     protected void handleRollback(LogMinerEventRow row) {
+        if (isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+            LOGGER.debug("\tTransaction is already rolled back, skipped.");
+            return;
+        }
         if (getTransactionCache().containsKey(row.getTransactionId())) {
             LOGGER.trace("Transaction {} was rolled back.", row.getTransactionId());
             finalizeTransactionRollback(row.getTransactionId(), row.getScn());
@@ -830,7 +834,9 @@ public abstract class AbstractLogMinerEventProcessor<T extends AbstractTransacti
             // with a rollback flag to indicate that the prior event should be omitted. In this
             // use case, the transaction can still be committed, so we need to manually rollback
             // the previous DML event when this use case occurs.
-            removeEventWithRowId(row);
+            if (!isRecentlyProcessed(row.getTransactionId(), row.getScn())) {
+                removeEventWithRowId(row);
+            }
             return;
         }
 

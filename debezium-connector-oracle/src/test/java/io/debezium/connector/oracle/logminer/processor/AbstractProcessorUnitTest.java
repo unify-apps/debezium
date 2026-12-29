@@ -324,6 +324,46 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testReplayedUndoRowDoesNotRemoveALaterTransactionsEventWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+
+            final LogMinerEventRow replayedUndo = getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1);
+            Mockito.when(replayedUndo.isRollbackFlag()).thenReturn(true);
+            processor.processRow(partition, replayedUndo);
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
+    public void testReplayedCommitDoesNotDiscardALaterOpenTransactionReusingTheIdWithLobEnabled() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(1L), TRANSACTION_ID_1));
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(2L), TRANSACTION_ID_1));
+
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+        }
+    }
+
+    @Test
     public void testRegisteredObjectIdStillResolvesUnderHybridStrategy() throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(getHybridConfig().build());
         try (T processor = getProcessor(config)) {
