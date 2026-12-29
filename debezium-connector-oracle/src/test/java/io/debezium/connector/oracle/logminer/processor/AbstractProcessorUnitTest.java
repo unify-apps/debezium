@@ -424,6 +424,72 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
     }
 
     @Test
+    public void testReMinedSkippedParseFailureBeforeAnUndoDispatchesTheLaterEventOnceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", true, 2, true, 1);
+    }
+
+    @Test
+    public void testReMinedSkippedParseFailureDoesNotDispatchTheNextEventTwiceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", true, 2, false, 1);
+    }
+
+    @Test
+    public void testThreeReMinedPassesOfASkippedParseFailureInSkipModeDispatchTheNextEventOnceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("skip", true, 3, false, 1);
+    }
+
+    @Test
+    public void testParseFailureSkippedInSkipModeIsReMinedInPlaceWithLobEnabled() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("skip", true, 2, true, 1);
+    }
+
+    @Test
+    public void testSkippedParseFailureWithLobDisabledDispatchesTheOtherEventOnce() throws Exception {
+        assertSkippedParseFailureIsReMinedInPlace("warn", false, 1, false, 1);
+    }
+
+    @Test
+    public void testTransactionWithOnlySkippedParseFailuresCommitsWithNothingDispatched() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, true)
+                .with(OracleConnectorConfig.EVENT_PROCESSING_FAILURE_HANDLING_MODE, "warn").build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < 2; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getMalformedInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            assertThat(processor.getTransactionCache().isEmpty()).isTrue();
+        }
+    }
+
+    private void assertSkippedParseFailureIsReMinedInPlace(String failureMode, boolean lob, int passes, boolean undoFirstEvent, int expectedDispatches) throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(getCapturedConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, lob)
+                .with(OracleConnectorConfig.EVENT_PROCESSING_FAILURE_HANDLING_MODE, failureMode).build());
+        final OraclePartition partition = new OraclePartition(config.getLogicalName());
+        try (T processor = getProcessor(config)) {
+            for (int pass = 0; pass < passes; pass++) {
+                processor.processRow(partition, getStartLogMinerEventRow(Scn.valueOf(10L), TRANSACTION_ID_1));
+                processor.processRow(partition, getMalformedInsertLogMinerEventRow(Scn.valueOf(11L), TRANSACTION_ID_1));
+                processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(12L), TRANSACTION_ID_1, "AAAA"));
+                if (undoFirstEvent) {
+                    final LogMinerEventRow undo = getInsertLogMinerEventRow(Scn.valueOf(13L), TRANSACTION_ID_1, "AAAA");
+                    Mockito.when(undo.isRollbackFlag()).thenReturn(true);
+                    processor.processRow(partition, undo);
+                    processor.processRow(partition, getInsertLogMinerEventRow(Scn.valueOf(14L), TRANSACTION_ID_1, "BBBB"));
+                }
+            }
+            processor.processRow(partition, getCommitLogMinerEventRow(Scn.valueOf(15L), TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(expectedDispatches)).dispatchDataChangeEvent(Mockito.any(), Mockito.any(), Mockito.any());
+            Mockito.verify(offsetContext, Mockito.never()).setEventScn(Scn.valueOf(11L));
+            Mockito.verify(offsetContext).setEventScn(Scn.valueOf(undoFirstEvent ? 14L : 12L));
+        }
+    }
+
+    @Test
     public void testUndoWithNoSequenceDoesNotRemoveAnEventFromALaterTransactionWithLobEnabled() throws Exception {
         final String committed = "0a001b0000000001";
         final String later = "0a001b0000000002";
@@ -707,6 +773,12 @@ public abstract class AbstractProcessorUnitTest<T extends AbstractLogMinerEventP
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId) {
         return getInsertLogMinerEventRow(scn, transactionId, Instant.now());
+    }
+
+    private LogMinerEventRow getMalformedInsertLogMinerEventRow(Scn scn, String transactionId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, "MMMM");
+        Mockito.when(row.getRedoSql()).thenReturn("malformed");
+        return row;
     }
 
     private LogMinerEventRow getInsertLogMinerEventRow(Scn scn, String transactionId, String rowId) {
