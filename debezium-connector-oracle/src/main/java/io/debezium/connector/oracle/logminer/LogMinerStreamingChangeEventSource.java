@@ -767,10 +767,10 @@ public class LogMinerStreamingChangeEventSource implements StreamingChangeEventS
             }
 
             if (pinnedStart) {
-                // Every pass re-reads from the pinned start, so grow the step with that span, but only while the last query used under half its timeout.
+                // Every pass re-reads from the pinned start, so grow the step with that span, but only while the last pass (query and fetch) took under half the query timeout.
                 final long span = prevEndScn.subtract(startScn).longValue();
                 final boolean roomToDouble = connectorConfig.getLogMiningQueryTimeoutMs()
-                        .map(timeoutMs -> streamingMetrics.getLastDurationOfFetchQueryInMilliseconds() < timeoutMs / 2)
+                        .map(timeoutMs -> streamingMetrics.getLastBatchProcessingTimeInMilliseconds() < timeoutMs / 2)
                         .orElse(true);
                 final long maxBatchSize = connectorConfig.getLogMiningBatchSizeMax();
                 final Scn steppedEndScn = prevEndScn.add(Scn.valueOf(roomToDouble ? Math.max(maxBatchSize, span) : maxBatchSize));

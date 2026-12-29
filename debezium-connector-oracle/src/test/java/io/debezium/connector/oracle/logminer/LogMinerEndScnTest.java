@@ -29,29 +29,35 @@ public class LogMinerEndScnTest {
     private final OracleStreamingChangeEventSourceMetrics metrics = Mockito.mock(OracleStreamingChangeEventSourceMetrics.class);
 
     @Test
-    public void pinnedStartDoublesTheSpanWhileTheLastQueryWasQuick() throws Exception {
-        assertEnds(10_000_000L, 0L, 401_000L, 801_000L, 1_601_000L, 3_201_000L, 6_401_000L, 10_000_000L, 10_000_000L);
+    public void pinnedStartDoublesTheSpanWhileTheLastPassWasQuick() throws Exception {
+        assertEnds(10_000_000L, QUERY_TIMEOUT_MS, 0L, 401_000L, 801_000L, 1_601_000L, 3_201_000L, 6_401_000L, 10_000_000L, 10_000_000L);
     }
 
     @Test
-    public void pinnedStartStepsOneMaxBatchOnceTheLastQueryTookHalfTheTimeout() throws Exception {
-        assertEnds(2_000_000L, QUERY_TIMEOUT_MS / 2, 401_000L, 801_000L, 1_201_000L, 1_601_000L, 2_000_000L);
+    public void pinnedStartStepsOneMaxBatchOnceTheLastPassTookHalfTheTimeout() throws Exception {
+        assertEnds(2_000_000L, QUERY_TIMEOUT_MS, QUERY_TIMEOUT_MS / 2, 401_000L, 801_000L, 1_201_000L, 1_601_000L, 2_000_000L);
+    }
+
+    @Test
+    public void pinnedStartDoublesWhenTheQueryTimeoutIsDisabled() throws Exception {
+        assertEnds(2_000_000L, 0, QUERY_TIMEOUT_MS, 401_000L, 801_000L, 1_601_000L, 2_000_000L);
     }
 
     @Test
     public void pinnedStartJumpsAnScnGap() throws Exception {
         final OffsetDateTime now = OffsetDateTime.now();
         Mockito.when(connection.getScnToTimestamp(Mockito.any())).thenReturn(Optional.of(now));
-        assertEnds(1_000_000_000L, 0L, 401_000L, 1_000_000_000L);
+        assertEnds(1_000_000_000L, QUERY_TIMEOUT_MS, 0L, 401_000L, 1_000_000_000L);
     }
 
-    private void assertEnds(long currentScn, long lastQueryMs, long... expectedEnds) throws Exception {
+    private void assertEnds(long currentScn, int queryTimeoutMs, long lastPassMs, long... expectedEnds) throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(TestHelper.defaultConfig()
                 .with(OracleConnectorConfig.LOG_MINING_BATCH_SIZE_MAX, MAX)
-                .with(OracleConnectorConfig.LOG_MINING_QUERY_TIMEOUT_MS, QUERY_TIMEOUT_MS).build());
+                .with(OracleConnectorConfig.LOG_MINING_QUERY_TIMEOUT_MS, queryTimeoutMs).build());
         Mockito.when(connection.getCurrentScn()).thenReturn(Scn.valueOf(currentScn));
         Mockito.when(metrics.getBatchSize()).thenReturn(MAX);
-        Mockito.when(metrics.getLastDurationOfFetchQueryInMilliseconds()).thenReturn(lastQueryMs);
+        Mockito.when(metrics.getLastDurationOfFetchQueryInMilliseconds()).thenReturn(0L);
+        Mockito.when(metrics.getLastBatchProcessingTimeInMilliseconds()).thenReturn(lastPassMs);
         final LogMinerStreamingChangeEventSource source = new LogMinerStreamingChangeEventSource(
                 config, connection, null, null, null, null, TestHelper.defaultConfig().build(), metrics);
 
