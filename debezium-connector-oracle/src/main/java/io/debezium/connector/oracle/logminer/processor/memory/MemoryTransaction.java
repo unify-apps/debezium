@@ -67,7 +67,7 @@ public class MemoryTransaction extends AbstractTransaction {
                 undoneRowIds.put(i, rowId);
                 removed = true;
             }
-            else if (event == null && rowId.equals(undoneRowIds.get(i))) {
+            else if (event == null && rowId != null && rowId.equals(undoneRowIds.get(i))) {
                 removed = true;
             }
         }
